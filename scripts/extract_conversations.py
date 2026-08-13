@@ -16,14 +16,19 @@ people's identically-titled conversations can never collide or get merged
 downstream. account_label is resolved against users.json from the same
 export when present, falling back to the bare uuid.
 
-When this is run on behalf of one specific employee against an org-wide
-export, pass --only-account (uuid, email, or full name) -- every other
-account's conversations are skipped before extraction: never transcribed,
-never written to disk, never handed to any downstream agent.
+SAFE BY DEFAULT: if the export contains more than one distinct account,
+this script REFUSES to run unless you pass either --only-account (uuid,
+email, or full name -- every other account's conversations are skipped
+before extraction: never transcribed, never written to disk, never handed
+to any downstream agent) or the explicit --all-accounts opt-in for the rare
+case where processing everyone really is intended (e.g. an inspection/audit
+run by the Primary Owner). A run against a shared org-wide export must
+never silently default to exporting more than the one account it's for.
 
 Usage:
     python extract_conversations.py --export path/to/data-export.zip --workdir path/to/workdir
     python extract_conversations.py --export path/to/org-export.zip --workdir path/to/workdir --only-account jane@company.com
+    python extract_conversations.py --export path/to/org-export.zip --workdir path/to/workdir --all-accounts
 """
 
 import argparse
@@ -189,7 +194,8 @@ def main():
     ap.add_argument("--export", required=True, help="Path to the export .zip or an already-extracted folder")
     ap.add_argument("--workdir", required=True, help="Directory to write one .txt per conversation + manifest.json")
     ap.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="Truncate each conversation's transcript to this many characters (keeps head+tail) before agents read it")
-    ap.add_argument("--only-account", default=None, help="Restrict extraction to one account (uuid, email, or full name from users.json) -- every other account's conversations are skipped entirely, never read, transcribed, or written to disk. Use this whenever an org-wide export is being processed on behalf of a single employee.")
+    ap.add_argument("--only-account", default=None, help="Restrict extraction to one account (uuid, email, or full name from users.json) -- every other account's conversations are skipped entirely, never read, transcribed, or written to disk. Required whenever the export contains more than one account, unless --all-accounts is passed instead.")
+    ap.add_argument("--all-accounts", action="store_true", help="Explicit opt-in to process every account in a multi-account export (e.g. a Primary Owner's own inspection/audit run). Without this or --only-account, a multi-account export is a hard error -- never silently processed as if it were one person's data.")
     args = ap.parse_args()
 
     export_path = Path(args.export)
@@ -201,11 +207,24 @@ def main():
         sys.exit("Unexpected conversations.json shape (expected a list).")
     users_by_uuid = load_users(export_path)
 
+    distinct_account_uuids = {
+        (c.get("account") or {}).get("uuid") for c in conversations if (c.get("account") or {}).get("uuid")
+    }
+
     only_account_uuid = None
     if args.only_account:
         if not users_by_uuid:
             sys.exit("--only-account was given but no users.json was found in this export -- cannot resolve which account that is.")
         only_account_uuid = resolve_account_filter(args.only_account, users_by_uuid)
+    elif len(distinct_account_uuids) > 1:
+        if not args.all_accounts:
+            sys.exit(
+                f"This export contains {len(distinct_account_uuids)} distinct accounts, but no --only-account was "
+                "given. Refusing to run: a shared/org-wide export must never be exported as if it belonged to one "
+                "person, and must never silently default to exporting everyone either. Pass --only-account "
+                "<your email> to export just your own conversations, or --all-accounts if you really intend to "
+                "process every account (e.g. a Primary Owner audit run)."
+            )
 
     manifest = []
     used_names = {}          # account_slug (or None) -> {base_slug: count}, scoped per account

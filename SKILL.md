@@ -70,8 +70,13 @@ can produce one, and it mixes every member's conversations in a single
 `conversations.json`) rather than a personal Free/Pro/Max export, ask whose
 account this run is for before Step 2, and pass that as `--only-account` —
 never process every member's data just because the file on disk contains
-it. A quick structural check (does `users.json` inside the export list more
-than one entry?) confirms which situation you're in if it's unclear.
+it. This is enforced by the script itself, not just guidance: if
+`conversations.json` contains more than one distinct account and neither
+`--only-account` nor `--all-accounts` is passed, `extract_conversations.py`
+hard-errors before writing anything, rather than silently defaulting to
+exporting everyone. A quick structural check (does `users.json` inside the
+export list more than one entry?) confirms which situation you're in if
+it's unclear.
 
 ## Step 2 — Extract (no API, stdlib only, exact last message captured)
 
@@ -110,7 +115,9 @@ skipped before extraction, never transcribed or written to disk. Use this
 whenever the export might contain more than one person's data and the run
 is on behalf of a single employee (see Step 1). An ambiguous or unmatched
 `--only-account` value is a hard error, not a silent fall-through to
-processing everyone.
+processing everyone — and so is omitting it entirely against a multi-account
+export; pass `--all-accounts` instead if processing every account is
+genuinely intended.
 
 ## Step 3 — Plan folders (deterministic script, not an agent)
 
