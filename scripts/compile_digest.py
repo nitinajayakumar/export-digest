@@ -5,7 +5,9 @@ Deterministically assembles the final continuation files from plan.json
 -- this is the step that decides filenames, folders, and verbatim
 content, and it must stay pure code.
 
-Output layout per folder (<out>/<source>/<folder-slug>/):
+Output layout per folder (<out>/<source>/<folder-slug>/, or
+<out>/<source>/<account-slug>/<folder-slug>/ for folders that carry an
+account_uuid -- see plan_folders.py's docstring for why):
     onboarding.md      -- the folder's single entry point: synthesized
                            history across every session in the folder,
                            ending with the LATEST session's exact verbatim
@@ -60,6 +62,13 @@ def render_session_file(session: dict) -> str:
     )
 
 
+def folder_path_parts(folder: dict) -> list:
+    """path_parts is written by plan_folders.py; falls back to the old
+    two-level layout for a plan.json produced by a version predating
+    per-account nesting."""
+    return folder.get("path_parts") or [folder["source"], folder["folder_slug"]]
+
+
 def render_onboarding(folder: dict, synthesis: str) -> str:
     sessions = folder["sessions"]
     latest = sessions[-1]
@@ -67,8 +76,12 @@ def render_onboarding(folder: dict, synthesis: str) -> str:
     n = len(sessions)
     span = f"one session ({latest['date']})" if n == 1 else f"{n} sessions, from {earliest['date']} to {latest['date']}"
 
+    heading = f"# {folder['title']} — Onboarding"
+    if folder.get("account_label"):
+        heading += f" ({folder['account_label']})"
+
     lines = [
-        f"# {folder['title']} — Onboarding",
+        heading,
         "",
         f"This project has {span}.",
         "",
@@ -118,7 +131,7 @@ def main():
     partial_onboarding = []     # 2+ session folders with no synthesis found (used fallback)
 
     for folder in plan["folders"]:
-        folder_dir = out_dir / folder["source"] / folder["folder_slug"]
+        folder_dir = out_dir.joinpath(*folder_path_parts(folder))
         folder_dir.mkdir(parents=True, exist_ok=True)
 
         for session in folder["sessions"]:
@@ -153,10 +166,15 @@ def main():
     for source, folders in sorted(by_source.items()):
         lines.append(f"## {source} ({len(folders)} project(s))")
         lines.append("")
-        for folder in sorted(folders, key=lambda f: f["title"]):
-            lines.append(f"### {folder['title']} — **[onboarding]({source}/{folder['folder_slug']}/onboarding.md)**")
+        for folder in sorted(folders, key=lambda f: (f.get("account_label") or "", f["title"])):
+            rel = "/".join(folder_path_parts(folder))
+            title_line = f"### {folder['title']}"
+            if folder.get("account_label"):
+                title_line += f" — {folder['account_label']}"
+            title_line += f" — **[onboarding]({rel}/onboarding.md)**"
+            lines.append(title_line)
             for s in folder["sessions"]:
-                lines.append(f"  - [{s['date']}]({source}/{folder['folder_slug']}/{s['filename']})")
+                lines.append(f"  - [{s['date']}]({rel}/{s['filename']})")
             lines.append("")
 
     if plan["skipped_empty"]:

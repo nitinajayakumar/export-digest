@@ -65,6 +65,14 @@ folder) — or confirm they want to skip chat history and only do Code/Cowork.
 Claude Code and Cowork need no path from the user; they're read from their
 default per-OS locations automatically in Step 2.
 
+If the export might be a Team-plan org-wide export (only a Primary Owner
+can produce one, and it mixes every member's conversations in a single
+`conversations.json`) rather than a personal Free/Pro/Max export, ask whose
+account this run is for before Step 2, and pass that as `--only-account` —
+never process every member's data just because the file on disk contains
+it. A quick structural check (does `users.json` inside the export list more
+than one entry?) confirms which situation you're in if it's unclear.
+
 ## Step 2 — Extract (no API, stdlib only, exact last message captured)
 
 Run whichever of these apply, into separate scratch directories:
@@ -86,6 +94,24 @@ Each produces a `manifest.json`. Every entry has `id`, `title`, `date`,
 source turns up nothing (no export path given, no Cowork folder on this
 machine), that's not an error — say so and continue with what exists.
 
+Chat entries also carry `account_uuid`/`account_label`. A Team-plan
+org-wide export's `conversations.json` is one array mixing every member's
+conversations, distinguished only by a nested `account.uuid` — a personal
+export just happens to have exactly one distinct value. `extract_conversations.py`
+cross-references `users.json` from the same export to
+resolve a human-readable label, writes each account's `.txt` files into
+its own subfolder under the chat workdir, and scopes filename-collision
+handling per account — so two different people's identically-titled
+conversations can never land in the same file or get flattened together.
+
+`extract_conversations.py --only-account <uuid|email|full name>` restricts
+extraction to one account — every other account's conversations are
+skipped before extraction, never transcribed or written to disk. Use this
+whenever the export might contain more than one person's data and the run
+is on behalf of a single employee (see Step 1). An ambiguous or unmatched
+`--only-account` value is a hard error, not a silent fall-through to
+processing everyone.
+
 ## Step 3 — Plan folders (deterministic script, not an agent)
 
 ```
@@ -94,10 +120,17 @@ python "<skill dir>/scripts/plan_folders.py" --manifest <scratch dir A>/manifest
 
 (Omit a `--manifest` flag for any source not run in Step 2.) This decides,
 once and for all, where every non-empty session will live —
-`<source>/<folder-slug>/<date>.md` — and groups them by folder. Its printed
-summary tells you how many folders have 2+ sessions (need a Step 6 synthesis
-call) versus exactly 1 (don't). Everything downstream reads this plan;
-nothing recomputes grouping.
+`<source>/<folder-slug>/<date>.md`, or one level deeper,
+`<source>/<account-slug>/<folder-slug>/<date>.md`, for any entry carrying
+an `account_uuid` (chat sessions) — and groups them by folder. Folders are
+keyed on `(source, account_uuid, title-slug)`, never on title alone, so two
+different accounts' identically-titled conversations always get separate
+folders while repeat sessions from the *same* account with the same title
+still land together (grouped, not merged — each keeps its own dated file).
+Its printed summary tells you how many folders have 2+ sessions (need a
+Step 6 synthesis call) versus exactly 1 (don't), and how many distinct
+accounts were found. Everything downstream reads this plan; nothing
+recomputes grouping.
 
 ## Step 4 — Ask what the resume context should emphasize
 
@@ -207,6 +240,17 @@ summary), and any skipped or fallback cases.
 
 ## Notes
 
+- On a Team plan, regular members have no self-serve export — only the
+  org's Primary Owner can export, and doing so produces a single
+  org-wide `conversations.json` mixing every member's conversations (see
+  Step 2/3 above for how `account_uuid` keeps them from ever merging).
+  This was confirmed by inspecting a real Team-plan org export, not
+  assumed from Anthropic's documentation, which doesn't specify the
+  multi-user shape. `design_chats/*.json` and `memories.json` also
+  appeared in that export (the latter keyed by `account_uuid`, the same
+  way) — neither is currently read by any script here; treat them as
+  out of scope until a future revision adds support, don't assume they're
+  covered.
 - Claude Code stores per-subagent execution logs alongside real sessions
   (`subagents/agent-*.jsonl`) — these are internal delegated work, not
   something the human directly typed into, and the bundled script already

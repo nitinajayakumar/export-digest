@@ -2,10 +2,19 @@
 """
 Deterministic grouping step. No AI, no API key, no third-party packages.
 Reads manifest.json file(s) and decides, once, where every session will
-live: <source>/<folder-slug>/<date>.md. This is the single source of
-truth other steps read from -- nothing downstream recomputes grouping,
+live: <source>/<folder-slug>/<date>.md (or, for manifest entries carrying
+an account_uuid -- i.e. chat sessions from a Claude.ai export, which may be
+a Team-plan org export mixing multiple people -- one level deeper:
+<source>/<account-slug>/<folder-slug>/<date>.md). This is the single source
+of truth other steps read from -- nothing downstream recomputes grouping,
 so there is never a risk of two independently-computed groupings
 disagreeing about where a session belongs.
+
+Folders are keyed on (source, account_uuid, title-slug), never on title
+alone: two different accounts' identically-titled conversations must never
+land in the same folder, while repeat sessions with the same title from the
+SAME account are still meant to share one folder (grouped, not merged --
+each keeps its own dated file inside).
 
 Usage:
     python plan_folders.py --manifest chatdir/manifest.json --manifest localdir/manifest.json --out plan.json
@@ -47,6 +56,20 @@ def unique_in(used: dict, base: str) -> str:
     return f"{base}-{used[base]}"
 
 
+def account_slug_for(uuid: str, label: str, slug_by_uuid: dict, uuid_by_slug: dict) -> str:
+    """Stable, collision-safe slug for an account_uuid, mirroring the same
+    logic in extract_conversations.py. Two different accounts sharing a
+    display label (e.g. two "Jane"s) must never resolve to the same slug --
+    that would silently merge their folders back together."""
+    if uuid in slug_by_uuid:
+        return slug_by_uuid[uuid]
+    base = safe_slug(label or uuid[:8])
+    slug = base if base not in uuid_by_slug else f"{base}-{uuid[:6]}"
+    slug_by_uuid[uuid] = slug
+    uuid_by_slug[slug] = uuid
+    return slug
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest", action="append", required=True, help="Path to a manifest.json (repeatable)")
@@ -57,10 +80,12 @@ def main():
     for mpath in args.manifest:
         entries.extend(load_manifest(Path(mpath)))
 
-    folder_owner = {}       # (source, base_slug) -> title that claimed it first
+    folder_owner = {}       # (source, account_uuid, base_slug) -> title that claimed it first
     folder_dupe_counter = {}
-    file_used_names = {}    # (source, folder_key) -> {date_slug: count}
-    folders = {}            # folder_key ("source/slug") -> folder record
+    file_used_names = {}    # folder_key -> {date_slug: count}
+    folders = {}            # folder_key -> folder record
+    slug_by_uuid = {}
+    uuid_by_slug = {}
     skipped_empty = []
 
     for entry in entries:
@@ -71,7 +96,9 @@ def main():
         source = entry.get("source", "unknown")
         title = entry.get("title") or "Untitled"
         base_slug = safe_slug(title)
-        owner_key = (source, base_slug)
+        account_uuid = entry.get("account_uuid")
+        account_label = entry.get("account_label")
+        owner_key = (source, account_uuid, base_slug)
 
         if owner_key in folder_owner and folder_owner[owner_key] != title:
             folder_dupe_counter[owner_key] = folder_dupe_counter.get(owner_key, 1) + 1
@@ -80,13 +107,22 @@ def main():
             folder_owner[owner_key] = title
             folder_slug = base_slug
 
-        folder_key = f"{source}/{folder_slug}"
-        used_files = file_used_names.setdefault((source, folder_key), {})
+        if account_uuid:
+            account_slug = account_slug_for(account_uuid, account_label, slug_by_uuid, uuid_by_slug)
+            path_parts = [source, account_slug, folder_slug]
+        else:
+            path_parts = [source, folder_slug]
+        folder_key = "/".join(path_parts)
+
+        used_files = file_used_names.setdefault(folder_key, {})
         filename = unique_in(used_files, date_slug(entry.get("date"))) + ".md"
 
         folder = folders.setdefault(folder_key, {
             "source": source,
             "folder_slug": folder_slug,
+            "path_parts": path_parts,
+            "account_uuid": account_uuid,
+            "account_label": account_label,
             "title": title,
             "sessions": [],
         })
@@ -114,6 +150,11 @@ def main():
           f"({multi} folder(s) have 2+ sessions and need onboarding synthesis; "
           f"{len(folders) - multi} are single-session and don't need an agent call).")
     print(f"Skipped (empty): {len(skipped_empty)}")
+
+    distinct_accounts = {f["account_uuid"] for f in folders.values() if f["account_uuid"]}
+    if distinct_accounts:
+        print(f"Accounts represented across chat folders: {len(distinct_accounts)} "
+              f"(each kept in its own <source>/<account-slug>/ subtree, never merged by title alone).")
 
 
 if __name__ == "__main__":
